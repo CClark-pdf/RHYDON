@@ -4,6 +4,8 @@ The priority pass adds owner/staff/customer authorization, a customer catalog, a
 
 The home page now separates **Customer sign in** (`/customer/login`) from **Staff & Admin sign in** (`/operations/login`). Each returns to its own portal after authentication; the server checks the role on every protected API request.
 
+Appointment lifecycle now runs from request → confirmation → visit started → completed, with cancellation, rescheduling and no-show paths. Customers can change only future pending requests; staff handles confirmed visits. Status and schedule changes are recorded in `appointment_events` and visible in both portals. There are no outgoing notifications in this prototype.
+
 ## Access rules
 
 - `RYDON_OWNER_EMAIL` must match the verified ChatGPT account email of the owner. Staff must be invited by that owner email; an invite grants access when the staff account signs in. Other signed-in accounts get customer access.
@@ -13,7 +15,7 @@ The home page now separates **Customer sign in** (`/customer/login`) from **Staf
 ## Validation
 
 - TypeScript and Vinext build pass.
-- Fresh SQLite migration test confirms three simultaneous bookings at default capacity, rejects a fourth, frees a place on cancellation and rejects a reactivation after capacity is lowered.
+- Fresh SQLite migration test checks capacity, in-progress occupancy, valid transitions, rescheduling history, and customer-scoped history query.
 
 ## Clinic decisions before launch
 

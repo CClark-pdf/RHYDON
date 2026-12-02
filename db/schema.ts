@@ -24,6 +24,17 @@ export const appointments = sqliteTable("appointments", {
   createdAt: text("created_at").notNull().default(""),
 });
 
+export const appointmentEvents = sqliteTable("appointment_events", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  appointmentId: integer("appointment_id").notNull().references(() => appointments.id),
+  type: text("type").notNull(),
+  fromStatus: text("from_status"),
+  toStatus: text("to_status").notNull(),
+  oldStartsAt: text("old_starts_at"),
+  newStartsAt: text("new_starts_at").notNull(),
+  createdAt: text("created_at").notNull(),
+});
+
 export const users = sqliteTable("users", {
   userId: text("user_id").primaryKey(),
   email: text("email").notNull(),

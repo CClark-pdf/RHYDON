@@ -21,13 +21,14 @@ export async function GET(request: Request) {
   const actor = await actorFor(request);
   if (!permits(actor,"owner","staff")) return json({ error: "Clinic staff access required." }, 403);
   try {
-    const [products, appointments, orders, stockEvents] = await db().batch([
+    const [products, appointments, orders, stockEvents, appointmentEvents] = await db().batch([
       db().prepare("SELECT * FROM products ORDER BY category, name"),
       db().prepare("SELECT * FROM appointments ORDER BY starts_at DESC LIMIT 100"),
       db().prepare("SELECT o.*, p.name AS product_name, p.sku, a.client_name FROM orders o JOIN products p ON p.id=o.product_id LEFT JOIN appointments a ON a.id=o.appointment_id ORDER BY o.id DESC LIMIT 100"),
       db().prepare("SELECT e.*, p.name AS product_name FROM stock_events e JOIN products p ON p.id=e.product_id ORDER BY e.id DESC LIMIT 40"),
+      db().prepare("SELECT appointment_id,type,from_status,to_status,old_starts_at,new_starts_at,created_at FROM appointment_events WHERE appointment_id IN (SELECT id FROM appointments ORDER BY starts_at DESC LIMIT 100) ORDER BY id DESC LIMIT 300"),
     ]);
-    return json({ products: products.results, appointments: appointments.results, orders: orders.results, stockEvents: stockEvents.results, geminiConfigured: Boolean(env.GEMINI_API_KEY) });
+    return json({ products: products.results, appointments: appointments.results, orders: orders.results, stockEvents: stockEvents.results, appointmentEvents: appointmentEvents.results, geminiConfigured: Boolean(env.GEMINI_API_KEY) });
   } catch (error) { return failure(error); }
 }
 
@@ -80,15 +81,42 @@ export async function POST(request: Request) {
       }
       case "appointment_status": {
         const id = integer(input.id), status = text(input.status);
-        if (!["confirmed","canceled"].includes(status)) return json({ error: "Invalid status" }, 400);
-        const result = await db().prepare("UPDATE appointments SET status=? WHERE id=? AND status IN ('requested','confirmed') AND status<>?").bind(status,id,status).run();
-        return result.meta.changes ? json({ ok: true }) : json({ error: "Appointment was already updated." }, 409);
+        const row=await db().prepare("SELECT status,starts_at FROM appointments WHERE id=?").bind(id).first<{status:string;starts_at:string}>();
+        if (!row) return json({error:"Appointment not found."},404);
+        const transitions:Record<string,string[]>={requested:["confirmed","canceled"],confirmed:["in_progress","canceled","no_show"],in_progress:["completed"]};
+        if (!transitions[row.status]?.includes(status)) return json({error:"This appointment step is not available."},409);
+        const start=new Date(row.starts_at).getTime(),current=Date.now();
+        if (status==="confirmed"&&start<=current) return json({error:"This request is already past its scheduled time."},409);
+        if (status==="in_progress"&&current<start-30*60_000) return json({error:"Start the visit within 30 minutes of its schedule."},409);
+        if (status==="completed"&&current<start) return json({error:"The scheduled visit has not started yet."},409);
+        if (status==="no_show"&&current<start+15*60_000) return json({error:"Wait 15 minutes after the scheduled time before marking no-show."},409);
+        if (["canceled","no_show"].includes(status)) {
+          const active=await db().prepare("SELECT id FROM orders WHERE appointment_id=? AND status IN ('pending_release','released') LIMIT 1").bind(id).first();
+          if (active) return json({error:"Resolve the linked optical order before canceling this appointment."},409);
+        }
+        const result=await db().prepare("UPDATE appointments SET status=? WHERE id=? AND status=? AND starts_at=?")
+          .bind(status,id,row.status,row.starts_at).run();
+        return result.meta.changes ? json({ ok: true }) : json({ error: "Appointment changed. Refresh and try again." }, 409);
+      }
+      case "appointment_reschedule": {
+        const id=integer(input.id),date=new Date(String(input.startsAt));
+        if (!Number.isSafeInteger(id)||!Number.isFinite(date.getTime())) return json({error:"Choose a valid new schedule."},400);
+        const row=await db().prepare("SELECT status,starts_at FROM appointments WHERE id=?").bind(id).first<{status:string;starts_at:string}>();
+        if (!row||!["requested","confirmed"].includes(row.status)||new Date(row.starts_at).getTime()<=Date.now()) return json({error:"Only future pending or confirmed visits can be rescheduled."},409);
+        const linkedOrder=await db().prepare("SELECT id FROM orders WHERE appointment_id=? AND status IN ('pending_release','released') LIMIT 1").bind(id).first();
+        if (linkedOrder) return json({error:"Resolve the linked optical order before rescheduling this visit."},409);
+        const localTime=new Intl.DateTimeFormat("en-GB",{timeZone:"Asia/Manila",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).format(date);
+        const startsAt=bookingTime(localDate(date),localTime,await schedule());
+        if (!startsAt||startsAt===row.starts_at) return json({error:"Choose a different available clinic slot."},400);
+        const result=await db().prepare("UPDATE appointments SET starts_at=? WHERE id=? AND status=? AND starts_at=?")
+          .bind(startsAt,id,row.status,row.starts_at).run();
+        return result.meta.changes?json({ok:true}):json({error:"Appointment changed. Refresh and try again."},409);
       }
       case "prescription_ref": {
         const id = integer(input.id), ref = text(input.reference, 48);
         if (!ref) return json({ error: "Enter an internal prescription reference." }, 400);
-        const result = await db().prepare("UPDATE appointments SET prescription_ref=? WHERE id=? AND status='confirmed'").bind(ref,id).run();
-        return result.meta.changes ? json({ ok: true }) : json({ error: "Confirm appointment first." }, 409);
+        const result = await db().prepare("UPDATE appointments SET prescription_ref=? WHERE id=? AND status IN ('in_progress','completed')").bind(ref,id).run();
+        return result.meta.changes ? json({ ok: true }) : json({ error: "Start the visit before adding an RX reference." }, 409);
       }
       case "product": {
         const sku = text(input.sku, 24).toUpperCase(), name = text(input.name, 90), category = text(input.category, 20);
@@ -110,7 +138,7 @@ export async function POST(request: Request) {
         if (quantity<1 || quantity>50 || paid<0 || !Number.isFinite(appointmentId)) return json({ error: "Invalid order values." }, 400);
         const appt = await db().prepare("SELECT id,prescription_ref,status FROM appointments WHERE id=?").bind(appointmentId).first<{id:number;prescription_ref:string|null;status:string}>();
         const item = await product(productId);
-        if (!appt || appt.status!=="confirmed" || !appt.prescription_ref) return json({ error: "Confirm the appointment and record its prescription reference first." }, 409);
+        if (!appt || !["in_progress","completed"].includes(appt.status) || !appt.prescription_ref) return json({ error: "Start the visit and record its prescription reference first." }, 409);
         if (!item || paid>item.price*quantity) return json({ error: "Invalid product or payment." }, 400);
         await db().prepare("INSERT INTO orders (appointment_id,product_id,quantity,total,paid,status,created_at) VALUES (?,?,?,?,?,?,?)").bind(appointmentId,productId,quantity,item.price*quantity,paid,"pending_release",now).run();
         return json({ok:true});
@@ -140,6 +168,7 @@ function failure(error: unknown) {
   const message = error instanceof Error ? error.message : "Unexpected error";
   if (/UNIQUE constraint|unique constraint/i.test(message)) return json({ error: "This schedule or SKU is already taken." }, 409);
   if (/Appointment slot is full/i.test(message)) return json({ error: "This appointment slot has filled. Choose another time." }, 409);
+  if (/Invalid appointment transition/i.test(message)) return json({ error: "This appointment step is no longer available. Refresh and try again." }, 409);
   if (/Insufficient stock/i.test(message)) return json({ error: "Insufficient available stock; refresh and try again." }, 409);
   console.error("Clinic action failed", error);
   return json({ error: "The action could not be completed. Please try again." }, 500);
