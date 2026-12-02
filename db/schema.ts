@@ -20,7 +20,31 @@ export const appointments = sqliteTable("appointments", {
   purpose: text("purpose").notNull().default("Eye examination"),
   status: text("status").notNull().default("requested"),
   prescriptionRef: text("prescription_ref"),
+  customerUserId: text("customer_user_id"),
   createdAt: text("created_at").notNull().default(""),
+});
+
+export const users = sqliteTable("users", {
+  userId: text("user_id").primaryKey(),
+  email: text("email").notNull(),
+  displayName: text("display_name").notNull(),
+  role: text("role").notNull().default("customer"),
+  createdAt: text("created_at").notNull(),
+});
+
+export const staffInvites = sqliteTable("staff_invites", {
+  email: text("email").primaryKey(),
+  invitedBy: text("invited_by").notNull(),
+  createdAt: text("created_at").notNull(),
+});
+
+export const clinicSettings = sqliteTable("clinic_settings", {
+  id: integer("id").primaryKey(),
+  openHour: integer("open_hour").notNull().default(9),
+  closeHour: integer("close_hour").notNull().default(18),
+  slotMinutes: integer("slot_minutes").notNull().default(30),
+  slotCapacity: integer("slot_capacity").notNull().default(3),
+  weekdays: text("weekdays").notNull().default("1,2,3,4,5,6"),
 });
 
 export const orders = sqliteTable("orders", {

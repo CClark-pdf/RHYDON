@@ -1,9 +1,12 @@
 import { env } from "cloudflare:workers";
+import { actorFor, permits, sameOrigin } from "../../../lib/roles";
 
 export const runtime = "edge";
 
 export async function POST(request: Request) {
-  if (!request.headers.get("oai-authenticated-user-id") && process.env.NODE_ENV !== "development") return Response.json({error:"Sign in first."},{status:401});
+  if (!sameOrigin(request)) return Response.json({error:"Invalid request origin."},{status:403});
+  const actor=await actorFor(request);
+  if (!permits(actor,"owner")) return Response.json({error:"Owner access required."},{status:403});
   if (!env.DB) return Response.json({error:"Database unavailable."},{status:503});
   const data = await env.DB.prepare("SELECT sku,name,category,on_hand,reserved,weekly_demand,lead_days,safety_stock FROM products ORDER BY sku LIMIT 80").all();
   const products = (data.results || []).map(p => {

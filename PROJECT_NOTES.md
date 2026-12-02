@@ -1,29 +1,18 @@
-# Rydon Optical Clinic — owner prototype
+# RHYDON implementation status
 
-This private working prototype follows the revised Rydon topic abstract. It uses synthetic records only. It is not yet a patient-facing or clinical production system.
+The priority pass adds owner/staff/customer authorization, a customer catalog, appointment booking, owner-managed staff access and clinic schedule settings. The Site remains private and unpublished. See `README.md` for setup and remaining launch decisions.
 
-## Implemented
+## Access rules
 
-- Appointment requests, confirmations and cancellations with one active booking per slot.
-- Linked visit and internal prescription reference. Clinical findings and prescription values are intentionally absent.
-- Optical product catalog and inventory balances: `available = on_hand − reserved`.
-- Optical orders tied to confirmed visits; partial payments and outstanding balance.
-- Database triggers reserve stock on order insertion, finalize without a duplicate deduction on release, reverse on pre-release cancellation, and restock only saleable post-release returns.
-- Stock event ledger and explainable seven-day replenishment quantities.
-- Gemini 2.5 Flash-Lite summary of aggregate inventory data only. The backend computes all quantities; Gemini cannot alter records. No personal or clinical data is sent to Gemini.
+- `RYDON_OWNER_EMAIL` must match the verified ChatGPT account email of the owner. Staff must be invited by that owner email; an invite grants access when the staff account signs in. Other signed-in accounts get customer access.
+- Owner: all operations, staff invitation, clinic schedule, Gemini insights. Staff: operations, appointments, orders and inventory. Customer: catalog, own bookings and pending-request cancellation. Guest on a public deployment: catalog and schedule only.
+- Every API checks the role server-side. Customer booking history is selected by the verified Site user ID. Availability reveals occupancy counts, not other patients' names.
 
-## Free-tier Gemini setup
+## Validation
 
-Set `GEMINI_API_KEY` as a hosted **server-side secret**. Do not put it in source or the browser. The UI still shows deterministic recommendations when no key is configured or the API limit is reached. Check that the Google project stays on the free tier before enabling it. Google unpaid-service terms prohibit sending sensitive, confidential or personal information; this integration deliberately excludes patient and prescription records.
+- TypeScript and Vinext build pass.
+- Fresh SQLite migration test confirms three simultaneous bookings at default capacity, rejects a fourth, frees a place on cancellation and rejects a reactivation after capacity is lowered.
 
-## Before clinic use
+## Clinic decisions before launch
 
-- Confirm owner/staff/customer access rules and build separate, server-authorized roles. This Site currently has owner-only access.
-- Validate the meaning of `received`, the actual opening stock, original receipts, clinic operating days and appointment capacity. The sample data is fictional.
-- Add authorized clinical record storage, access logs, retention and backup policies only after the clinic confirms procedures and data protection review.
-- Confirm return reasons, payment reversals, refunds and inventory disposition before real transactions. Current return buttons demonstrate stock behavior only.
-- Replace manually entered seven-day demand with reconciled historical transaction data after the source workbook is validated.
-
-## Local checks
-
-`npm run db:generate` generated the initial D1 schema migration; stock triggers and the active-slot index are in that initial migration. `npm run build` generates the Worker. The stock lifecycle was verified against a fresh SQLite database for reserve, oversell rejection, release, cancellation and saleable return.
+Confirm owner email, published access policy, operating hours/days, slots/capacity, approved catalog and prices. No real clinical findings or prescriptions should be entered into this prototype. Configure the optional Gemini key as a server-side secret after checking free-tier terms and limits.

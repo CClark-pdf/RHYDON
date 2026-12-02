@@ -1,4 +1,6 @@
 import { env } from "cloudflare:workers";
+import { actorFor, permits, sameOrigin } from "../../../lib/roles";
+import { bookingTime, localDate, schedule } from "../../../lib/schedule";
 
 export const runtime = "edge";
 
@@ -11,15 +13,13 @@ const db = () => {
   if (!env.DB) throw new Error("Database is unavailable");
   return env.DB;
 };
-function authorized(request: Request) {
-  return Boolean(request.headers.get("oai-authenticated-user-id")) || process.env.NODE_ENV === "development";
-}
 async function product(id: number) {
   return await db().prepare("SELECT * FROM products WHERE id = ?").bind(id).first<Product>();
 }
 
 export async function GET(request: Request) {
-  if (!authorized(request)) return json({ error: "Sign in to view clinic records." }, 401);
+  const actor = await actorFor(request);
+  if (!permits(actor,"owner","staff")) return json({ error: "Clinic staff access required." }, 403);
   try {
     const [products, appointments, orders, stockEvents] = await db().batch([
       db().prepare("SELECT * FROM products ORDER BY category, name"),
@@ -32,13 +32,16 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  if (!authorized(request)) return json({ error: "Sign in to manage clinic records." }, 401);
+  if (!sameOrigin(request)) return json({error:"Invalid request origin."},403);
+  const actor = await actorFor(request);
+  if (!permits(actor,"owner","staff")) return json({ error: "Clinic staff access required." }, 403);
   let input: Action;
   try { input = await request.json() as Action; } catch { return json({ error: "Invalid request" }, 400); }
   try {
     const now = new Date().toISOString();
     switch (input.action) {
       case "seed": {
+        if (!permits(actor,"owner")) return json({error:"Owner access required."},403);
         const existing = await db().prepare("SELECT count(*) AS count FROM products").first<{count:number}>();
         if (existing?.count) return json({ error: "Sample records can only be loaded into an empty clinic." }, 409);
         const sample = [
@@ -68,8 +71,11 @@ export async function POST(request: Request) {
       case "appointment": {
         const name = text(input.name, 80), purpose = text(input.purpose, 80) || "Eye examination";
         const date = new Date(String(input.startsAt));
-        if (!name || !Number.isFinite(date.getTime()) || date.getTime() < Date.now()-60_000) return json({ error: "Enter a name and a future schedule." }, 400);
-        await db().prepare("INSERT INTO appointments (client_name,starts_at,purpose,created_at) VALUES (?,?,?,?)").bind(name,date.toISOString(),purpose,now).run();
+        if (!name || !Number.isFinite(date.getTime())) return json({ error: "Enter a name and a future schedule." }, 400);
+        const localTime=new Intl.DateTimeFormat("en-GB",{timeZone:"Asia/Manila",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).format(date);
+        const startsAt=bookingTime(localDate(date),localTime,await schedule());
+        if (!startsAt || !["Eye examination","Frame consultation","Follow-up"].includes(purpose)) return json({error:"Choose an available clinic date, time and purpose."},400);
+        await db().prepare("INSERT INTO appointments (client_name,starts_at,purpose,created_at) VALUES (?,?,?,?)").bind(name,startsAt,purpose,now).run();
         return json({ ok: true });
       }
       case "appointment_status": {
@@ -133,6 +139,7 @@ export async function POST(request: Request) {
 function failure(error: unknown) {
   const message = error instanceof Error ? error.message : "Unexpected error";
   if (/UNIQUE constraint|unique constraint/i.test(message)) return json({ error: "This schedule or SKU is already taken." }, 409);
+  if (/Appointment slot is full/i.test(message)) return json({ error: "This appointment slot has filled. Choose another time." }, 409);
   if (/Insufficient stock/i.test(message)) return json({ error: "Insufficient available stock; refresh and try again." }, 409);
   console.error("Clinic action failed", error);
   return json({ error: "The action could not be completed. Please try again." }, 500);
