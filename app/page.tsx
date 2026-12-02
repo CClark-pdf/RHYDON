@@ -1,14 +1,4 @@
-"use client";
-import { useEffect,useState } from "react";
-import Operations from "./operations";
-import CustomerPortal from "./customer";
-
-type Actor={role:"owner"|"staff"|"customer"|"guest";userId:string|null;email:string|null;displayName:string};
-export default function Home() {
-  const [actor,setActor]=useState<Actor|null>(null),[error,setError]=useState("");
-  useEffect(()=>{fetch("/api/me",{cache:"no-store"}).then(async r=>{const result=await r.json() as Actor & {error?:string};if(!r.ok)throw Error(result.error||"Unable to load account");setActor(result);}).catch(e=>setError(e.message));},[]);
-  if(error) return <main className="portal-center"><h1>Rydon Optical Clinic</h1><p role="alert">{error}</p><button className="primary" onClick={()=>location.reload()}>Try again</button></main>;
-  if(!actor) return <main className="portal-center" aria-live="polite"><h1>Rydon Optical Clinic</h1><p>Loading workspace…</p></main>;
-  if(actor.role==="owner"||actor.role==="staff") return <Operations role={actor.role}/>;
-  return <CustomerPortal actor={actor}/>;
+import { Eye,Glasses,Users } from "lucide-react";
+export default function ChoosePortal(){
+  return <main className="portal-landing"><div className="portal-landing-inner"><div className="brand"><span className="brand-mark"><Eye size={26}/></span><span><strong>RYDON</strong><small>OPTICAL CLINIC</small></span></div><p className="eyebrow">WELCOME TO RHYDON</p><h1>Choose your portal.</h1><p className="portal-intro">Select how you use Rydon Optical Clinic. Each portal has its own sign-in page and access rules.</p><div className="portal-choices"><a href="/customer/login" className="portal-choice"><span className="choice-icon"><Glasses size={30}/></span><h2>Customer</h2><p>Browse frames and lenses, request an appointment, and track your booking.</p><strong>Continue as customer</strong></a><a href="/operations/login" className="portal-choice"><span className="choice-icon"><Users size={30}/></span><h2>Staff & Admin</h2><p>Manage the clinic schedule, optical inventory, orders, and owner settings.</p><strong>Continue to clinic workspace</strong></a></div></div></main>;
 }

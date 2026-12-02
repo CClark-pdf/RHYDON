@@ -2,6 +2,8 @@
 
 The priority pass adds owner/staff/customer authorization, a customer catalog, appointment booking, owner-managed staff access and clinic schedule settings. The Site remains private and unpublished. See `README.md` for setup and remaining launch decisions.
 
+The home page now separates **Customer sign in** (`/customer/login`) from **Staff & Admin sign in** (`/operations/login`). Each returns to its own portal after authentication; the server checks the role on every protected API request.
+
 ## Access rules
 
 - `RYDON_OWNER_EMAIL` must match the verified ChatGPT account email of the owner. Staff must be invited by that owner email; an invite grants access when the staff account signs in. Other signed-in accounts get customer access.

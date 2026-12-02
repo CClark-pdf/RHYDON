@@ -4,6 +4,7 @@ This prototype follows the revised Rydon topic abstract. It is not a clinical pr
 
 ## Current priority implemented
 
+- The home page offers two clearly separate entry points: `/customer/login` for customers and `/operations/login` for staff and admin. Their sign-in return paths lead to `/customer` and `/operations`, respectively. A signed-in user who opens the wrong portal gets an access message and a route to the correct portal. Both use the Site's managed Sign in with ChatGPT identity; roles and access checks remain server-side.
 - Server-authorized owner, staff and customer roles using Sites' Sign in with ChatGPT identity. Owner access is granted only when the verified account email matches the hosted `RYDON_OWNER_EMAIL` secret. The owner invites or revokes staff by email in **Team & Settings**. Other signed-in users see the customer portal. A public Site also permits guests to browse the catalog, with sign-in required for booking.
 - Customer catalog shows names, categories, indicative prices and stock availability without exposing inventory counts or patient records.
 - Customers can request eye examinations, frame consultations or follow-ups, view their own requests and cancel future unconfirmed ones. Staff can confirm requests in the clinic workspace.
