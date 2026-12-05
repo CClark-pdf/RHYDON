@@ -1,4 +1,8 @@
-# RHYDON Optical Clinic — objective-complete prototype
+# RHYDON repository
+
+The manuscript-aligned Python/Django/MySQL application is in [django_backend](django_backend/README.md). The older TypeScript/D1 files below are an earlier working prototype retained for comparison; deploy the Django application for the manuscript architecture.
+
+# Earlier TypeScript/D1 prototype
 
 A private prototype for the four objectives in the revised RHYDON Chapters 1–3 paper. Use synthetic patient records until clinic authorization, privacy controls and clinical validation are complete.
 

@@ -43,3 +43,9 @@ yarn-error.log*
 
 # OS metadata
 .DS_Store
+
+# Python/Django local artifacts
+__pycache__/
+*.py[cod]
+*.sqlite3
+.venv/
