@@ -54,3 +54,24 @@ class WorkflowTests(TestCase):
         other=User.objects.create_user('other',password='safe-test-password-123');Profile.objects.create(user=other,role='customer');Customer.objects.create(user=other,name='Another')
         self.client.force_login(other)
         self.assertEqual(self.client.post(f'/api/appointments/{a.pk}/',data='{"status":"canceled"}',content_type='application/json').status_code,403)
+
+class GeminiTests(WorkflowTests):
+    def test_pretrained_model_inference_validation_and_access(self):
+        import io,json
+        from unittest.mock import patch
+        from .gemini import analyze,AIUnavailable
+        from .models import InventoryAIReview
+        self.client.force_login(self.user)
+        self.assertEqual(self.client.post('/api/gemini-summary/',data='{}',content_type='application/json').status_code,403)
+        source={'period_start':'2026-11-01','period_end':'2026-11-28','products':[{'sku':'FR-A','weeks':[1,2,3,4],'available':5,'coverage_days':28,'stockout_days':0,'rule_priority':'medium'}]}
+        def fake_result(trend,confidence):
+            body={'candidates':[{'content':{'parts':[{'text':json.dumps({'patterns':[{'sku':'FR-A','trend':trend,'confidence':confidence,'explanation':'Tumataas ang lingguhang benta.'}]})}]}}]}
+            return io.BytesIO(json.dumps(body).encode())
+        with patch.dict('os.environ',{'GEMINI_API_KEY':'synthetic-test-key'}),patch('clinic.gemini.snapshot',return_value=source),patch('clinic.gemini.urllib.request.urlopen',return_value=fake_result('rising','medium')):
+            saved=analyze(self.owner)
+        self.assertEqual(saved.output['patterns'][0]['trend'],'rising')
+        self.assertEqual(InventoryAIReview.objects.count(),1)
+        source['products'][0]['stockout_days']=2
+        with patch.dict('os.environ',{'GEMINI_API_KEY':'synthetic-test-key'}),patch('clinic.gemini.snapshot',return_value=source),patch('clinic.gemini.urllib.request.urlopen',return_value=fake_result('rising','high')):
+            with self.assertRaises(AIUnavailable):analyze(self.owner)
+        self.assertEqual(InventoryAIReview.objects.count(),1)

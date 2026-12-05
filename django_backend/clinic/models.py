@@ -133,3 +133,11 @@ class AppointmentEvent(models.Model):
     old_slot=models.DateTimeField(null=True)
     new_slot=models.DateTimeField(null=True)
     created_at=models.DateTimeField(auto_now_add=True)
+
+class InventoryAIReview(models.Model):
+    actor=models.ForeignKey(settings.AUTH_USER_MODEL,null=True,on_delete=models.SET_NULL)
+    model_name=models.CharField(max_length=80)
+    input_hash=models.CharField(max_length=64)
+    input_snapshot=models.JSONField()
+    output=models.JSONField()
+    created_at=models.DateTimeField(auto_now_add=True)

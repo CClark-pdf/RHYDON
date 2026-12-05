@@ -230,21 +230,16 @@ def recommendation_detail(request,pk):
             r.decision=decision;r.decision_reason=reason;r.save(update_fields=['decision','decision_reason']);log(request,'recommendation_'+decision,r)
         return JsonResponse({'ok':True})
     return respond(write)
-@require_http_methods(['GET'])
+@require_http_methods(['GET','POST'])
 def gemini_summary(request):
     if denied:=gate(request,'owner'):return denied
-    import os,urllib.request,urllib.error
-    key=os.environ.get('GEMINI_API_KEY','')
-    if not key:return JsonResponse({'error':'Gemini not configured; rule recommendations remain available'},status=503)
-    rows=Recommendation.objects.select_related('product').order_by('-created_at')[:30]
-    aggregates=[{'sku':r.product.sku,'priority':r.priority,'movement':r.movement,'quantity':r.suggested_quantity,'reason':r.reason} for r in rows]
-    if not aggregates:return JsonResponse({'error':'Evaluate inventory rules first'},status=409)
-    prompt='Explain only these precomputed inventory rules briefly in Filipino. Do not recalculate, invent quantities, make clinical advice or authorize purchases. '+json.dumps(aggregates)
-    url='https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent'
-    body=json.dumps({'contents':[{'parts':[{'text':prompt}]}],'generationConfig':{'temperature':0.2,'maxOutputTokens':250}}).encode()
+    from .gemini import analyze,AIUnavailable
+    from .models import InventoryAIReview
+    if request.method=='GET':
+        rows=InventoryAIReview.objects.filter(actor=request.user).order_by('-created_at')[:10]
+        return JsonResponse({'reviews':[{'id':r.pk,'model':r.model_name,'input_hash':r.input_hash,'output':r.output,'created_at':r.created_at.isoformat()} for r in rows]})
     try:
-        req=urllib.request.Request(url,data=body,headers={'Content-Type':'application/json','x-goog-api-key':key})
-        with urllib.request.urlopen(req,timeout=8) as response:result=json.load(response)
-        return JsonResponse({'summary':result['candidates'][0]['content']['parts'][0]['text']})
-    except (urllib.error.URLError,KeyError,IndexError,ValueError):
-        return JsonResponse({'error':'Gemini unavailable; deterministic results remain available'},status=503)
+        r=analyze(request.user)
+        return JsonResponse({'id':r.pk,'model':r.model_name,'input_hash':r.input_hash,'patterns':r.output['patterns']})
+    except AIUnavailable as exc:
+        return JsonResponse({'error':str(exc)},status=503)
