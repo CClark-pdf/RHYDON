@@ -8,16 +8,11 @@ export async function POST(request: Request) {
   const actor=await actorFor(request);
   if (!permits(actor,"owner")) return Response.json({error:"Owner access required."},{status:403});
   if (!env.DB) return Response.json({error:"Database unavailable."},{status:503});
-  const data = await env.DB.prepare("SELECT sku,name,category,on_hand,reserved,weekly_demand,lead_days,safety_stock FROM products ORDER BY sku LIMIT 80").all();
-  const products = (data.results || []).map(p => {
-    const row = p as Record<string,number|string>;
-    const available = Number(row.on_hand)-Number(row.reserved);
-    const daily = Number(row.weekly_demand)/7;
-    const suggested = Math.max(0,Math.ceil(daily*(Number(row.lead_days)+7)+Number(row.safety_stock)-available));
-    return {sku:row.sku,product:row.name,category:row.category,available,sevenDayDemand:row.weekly_demand,leadDays:row.lead_days,safetyStock:row.safety_stock,suggestedUnits:suggested};
-  });
+  const data = await env.DB.prepare("SELECT p.sku,p.name,r.priority,r.movement,r.suggested_quantity,r.reason,r.inputs_json FROM recommendations r JOIN products p ON p.id=r.product_id WHERE r.id IN (SELECT MAX(id) FROM recommendations GROUP BY product_id) ORDER BY p.sku LIMIT 80").all();
+  const products=(data.results||[]).map(r=>{const row=r as {sku:string;name:string;priority:string;movement:string;suggested_quantity:number|null;reason:string;inputs_json:string};const x=JSON.parse(row.inputs_json) as {available:number;salesUnits:number;observationDays:number};return {sku:row.sku,product:row.name,priority:row.priority,movement:row.movement,available:x.available,salesUnits:x.salesUnits,observationDays:x.observationDays,suggestedUnits:row.suggested_quantity,reason:row.reason};});
+  if(!products.length)return Response.json({status:"unavailable",error:"Run the validated inventory rules first.",products});
   if (!env.GEMINI_API_KEY) return Response.json({status:"unconfigured",error:"Gemini key is not configured yet.",products});
-  const prompt = `You are an optical retail inventory analyst. Use ONLY the aggregate product information below. Reply in concise Filipino, maximum 160 words, with three prioritized insights. Explain stock coverage and stock reservations. Mention uncertainty when weekly demand is zero or sparse. Never invent prices, diagnoses, prescription advice, or additional stock quantities. Do not recalculate suggestedUnits. Never propose automatic purchases. Data: ${JSON.stringify(products)}`;
+  const prompt = `Explain ONLY these precomputed, owner-reviewed inventory rule outputs in concise Filipino, maximum 160 words. Mention review_required and uncertainty. Never invent products, prices, diagnoses, prescription advice or stock quantities. Do not recalculate suggestedUnits or propose automatic purchases. Data: ${JSON.stringify(products)}`;
   try {
     const res = await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent", {
       method:"POST", headers:{"Content-Type":"application/json","x-goog-api-key":env.GEMINI_API_KEY},

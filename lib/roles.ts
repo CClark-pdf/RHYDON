@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 
-export type Role = "owner" | "staff" | "customer" | "guest";
+export type Role = "owner" | "staff" | "optometrist" | "customer" | "guest";
 export type Actor = { role: Role; userId: string | null; email: string | null; displayName: string };
 
 /** Site dispatch supplies verified identity headers for signed-in visitors. */
@@ -20,9 +20,9 @@ export async function actorFor(request: Request): Promise<Actor> {
     try { name = decodeURIComponent(rawName).slice(0, 100); } catch { /* use verified email */ }
   }
   const ownerEmail = env.RYDON_OWNER_EMAIL?.trim().toLowerCase();
-  const invite = await env.DB.prepare("SELECT email FROM staff_invites WHERE email=?").bind(address).first();
+  const invite = await env.DB.prepare("SELECT role FROM staff_invites WHERE email=?").bind(address).first<{role:string}>();
   const role: Role = (ownerEmail && ownerEmail === address) || (process.env.NODE_ENV === "development" && id === "local-preview-owner")
-    ? "owner" : invite ? "staff" : "customer";
+    ? "owner" : invite?.role === "optometrist" ? "optometrist" : invite ? "staff" : "customer";
   await env.DB.prepare("INSERT INTO users(user_id,email,display_name,role,created_at) VALUES(?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET email=excluded.email,display_name=excluded.display_name,role=excluded.role")
     .bind(id,address,name,role,new Date().toISOString()).run();
   return { role, userId: id, email: address, displayName: name };
