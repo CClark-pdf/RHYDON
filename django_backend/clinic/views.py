@@ -12,7 +12,7 @@ from django.shortcuts import render,redirect
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime,parse_date
 from django.views.decorators.http import require_http_methods
-from .models import Profile,Customer,ScheduleSlot,Appointment,Prescription,Product,OpticalOrder,OrderItem,Payment,Sale,StockMovement,RuleConfig,Recommendation,AuditLog
+from .models import Profile,Customer,ScheduleSlot,Appointment,Prescription,Product,OpticalOrder,OrderItem,Payment,Sale,StockMovement,RuleConfig,Recommendation,AuditLog,InventoryAIReview
 from . import services
 
 def role(request):
@@ -239,7 +239,36 @@ def gemini_summary(request):
         rows=InventoryAIReview.objects.filter(actor=request.user).order_by('-created_at')[:10]
         return JsonResponse({'reviews':[{'id':r.pk,'model':r.model_name,'input_hash':r.input_hash,'output':r.output,'created_at':r.created_at.isoformat()} for r in rows]})
     try:
+        from .learning import train_all
+        train_all()
         r=analyze(request.user)
         return JsonResponse({'id':r.pk,'model':r.model_name,'input_hash':r.input_hash,'patterns':r.output['patterns']})
     except AIUnavailable as exc:
         return JsonResponse({'error':str(exc)},status=503)
+
+@require_http_methods(['GET','POST'])
+def learning_models(request):
+    if denied:=gate(request,'owner'):return denied
+    from .learning import train_all
+    from .models import DemandModel
+    if request.method=='POST':train_all()
+    models=DemandModel.objects.select_related('product').order_by('product__sku')
+    return JsonResponse({'models':[{'sku':m.product.sku,'version':m.version,'trained_until':m.trained_until.isoformat(),
+        'weight':str(m.smoothing_weight),'next_week_units':str(m.predicted_weekly_units),
+        'holdout_mae':str(m.validation_mae),'observed_weeks':m.observed_weeks} for m in models]})
+
+@require_http_methods(['POST'])
+def ai_feedback(request,pk):
+    if denied:=gate(request,'owner'):return denied
+    from .models import AIFeedback
+    def write():
+        d=payload(request);sku=str(d['sku']);trend=str(d['corrected_trend']);reason=str(d['reason']).strip()[:240]
+        if trend not in ('rising','stable','falling','unclear') or not reason:raise services.WorkflowError('Valid correction and reason required')
+        with transaction.atomic():
+            r=InventoryAIReview.objects.select_for_update().get(pk=pk)
+            if sku not in [x['sku'] for x in r.output.get('patterns',[])]:raise services.WorkflowError('SKU not in this review')
+            product=Product.objects.get(sku=sku)
+            feedback=AIFeedback.objects.create(review=r,product=product,actor=request.user,corrected_trend=trend,reason=reason)
+            log(request,'gemini_feedback_saved',feedback)
+        return JsonResponse({'ok':True})
+    return respond(write)

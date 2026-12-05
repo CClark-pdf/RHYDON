@@ -75,3 +75,60 @@ class GeminiTests(WorkflowTests):
         with patch.dict('os.environ',{'GEMINI_API_KEY':'synthetic-test-key'}),patch('clinic.gemini.snapshot',return_value=source),patch('clinic.gemini.urllib.request.urlopen',return_value=fake_result('rising','high')):
             with self.assertRaises(AIUnavailable):analyze(self.owner)
         self.assertEqual(InventoryAIReview.objects.count(),1)
+
+class LearningTests(TestCase):
+    def setUp(self):
+        from datetime import date
+        self.owner=User.objects.create_user('learning-owner',password='safe-test-password-123')
+        Profile.objects.create(user=self.owner,role='owner')
+        self.product=Product.objects.create(sku='LEARN-1',name='Synthetic Frame',category='Frames',price=1000,on_hand=5,history_start=date(2025,1,1))
+    def test_retraining_and_holdout(self):
+        from datetime import date,timedelta
+        from decimal import Decimal
+        from unittest.mock import patch
+        from .learning import train_one
+        from .models import DemandModel
+        today=date(2026,12,7)
+        first=today-timedelta(weeks=12)
+        with patch('clinic.learning.weekly_sales',return_value=(first,[4,4,4,4,5,6,7,8,9,10,11,12])):
+            m=train_one(self.product,today)
+            self.assertEqual(m.version,1)
+            self.assertGreater(m.predicted_weekly_units,Decimal(0))
+            self.assertGreaterEqual(m.validation_mae,Decimal(0))
+            self.assertEqual(train_one(self.product,today).version,1)
+        with patch('clinic.learning.weekly_sales',return_value=(first+timedelta(weeks=1),[4,4,4,5,6,7,8,9,10,11,12,20])):
+            changed=train_one(self.product,today+timedelta(weeks=1))
+            self.assertEqual(changed.version,2)
+            self.assertEqual(DemandModel.objects.count(),1)
+            self.assertNotEqual(changed.predicted_weekly_units,m.predicted_weekly_units)
+    def test_missing_history_and_owner_feedback(self):
+        from datetime import date
+        from unittest.mock import patch
+        from .learning import train_one
+        from .models import InventoryAIReview,AIFeedback
+        self.product.history_start=None;self.product.save()
+        with patch('clinic.learning.weekly_sales',return_value=(date(2026,9,14),[4]*12)):
+            self.assertIsNone(train_one(self.product,date(2026,12,7)))
+        review=InventoryAIReview.objects.create(actor=self.owner,model_name='test-model',input_hash='a'*64,input_snapshot={},output={'patterns':[{'sku':'LEARN-1','trend':'stable'}]})
+        self.client.force_login(self.owner)
+        body='{"sku":"LEARN-1","corrected_trend":"falling","reason":"Verified by owner"}'
+        response=self.client.post(f'/api/gemini-summary/{review.pk}/feedback/',data=body,content_type='application/json')
+        self.assertEqual(response.status_code,200)
+        self.assertEqual(AIFeedback.objects.count(),1)
+        self.assertEqual(self.client.post(f'/api/gemini-summary/{review.pk}/feedback/',data=body,content_type='application/json').status_code,409)
+    def test_weekly_sales_excludes_returned_orders(self):
+        from datetime import date,datetime,timedelta,timezone as dt_timezone
+        from .learning import weekly_sales
+        from .models import OrderItem,Sale
+        customer=Customer.objects.create(name='Synthetic Only')
+        end=date(2026,12,7)
+        first=end-timedelta(weeks=12)
+        for status,units,offset in [('released',3,2),('returned',8,3),('released',2,9)]:
+            order=OpticalOrder.objects.create(customer=customer,total=units*1000,paid=units*1000,status=status)
+            OrderItem.objects.create(order=order,product=self.product,quantity=units,unit_price=1000,reservation_active=False)
+            sale=Sale.objects.create(order=order,total=units*1000)
+            Sale.objects.filter(pk=sale.pk).update(posted_at=datetime.combine(first+timedelta(days=offset),datetime.min.time(),dt_timezone.utc))
+        observed_first,values=weekly_sales(self.product,end)
+        self.assertEqual(observed_first,first)
+        self.assertEqual(values[:2],[3,2])
+        self.assertEqual(sum(values),5)

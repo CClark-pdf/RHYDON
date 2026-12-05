@@ -141,3 +141,23 @@ class InventoryAIReview(models.Model):
     input_snapshot=models.JSONField()
     output=models.JSONField()
     created_at=models.DateTimeField(auto_now_add=True)
+
+class DemandModel(models.Model):
+    product=models.OneToOneField(Product,on_delete=models.PROTECT,related_name='demand_model')
+    version=models.PositiveIntegerField(default=1)
+    trained_until=models.DateField()
+    smoothing_weight=models.DecimalField(max_digits=3,decimal_places=2)
+    predicted_weekly_units=models.DecimalField(max_digits=9,decimal_places=2)
+    validation_mae=models.DecimalField(max_digits=9,decimal_places=2)
+    observed_weeks=models.PositiveSmallIntegerField()
+    trained_at=models.DateTimeField(auto_now=True)
+
+class AIFeedback(models.Model):
+    review=models.ForeignKey(InventoryAIReview,on_delete=models.PROTECT,related_name='feedback')
+    product=models.ForeignKey(Product,on_delete=models.PROTECT)
+    actor=models.ForeignKey(settings.AUTH_USER_MODEL,on_delete=models.PROTECT)
+    corrected_trend=models.CharField(max_length=10,choices=[(x,x) for x in ('rising','stable','falling','unclear')])
+    reason=models.CharField(max_length=240)
+    created_at=models.DateTimeField(auto_now_add=True)
+    class Meta:
+        constraints=[models.UniqueConstraint(fields=['review','product'],name='one_owner_feedback_per_sku_review')]
