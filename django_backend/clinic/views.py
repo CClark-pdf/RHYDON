@@ -69,10 +69,12 @@ def slots(request):
         def write():
             d=payload(request);dt=parse_datetime(d['starts_at']);cap=int(d['capacity'])
             if not dt or not timezone.is_aware(dt) or dt<=timezone.now() or cap<1 or cap>20:raise services.WorkflowError('Invalid future slot')
-            slot,created=ScheduleSlot.objects.get_or_create(starts_at=dt,defaults={'capacity':cap})
-            if not created:
-                if cap<slot.reserved:raise services.WorkflowError('Below booked capacity')
-                slot.capacity=cap;slot.save(update_fields=['capacity'])
+            with transaction.atomic():
+                slot,created=ScheduleSlot.objects.get_or_create(starts_at=dt,defaults={'capacity':cap})
+                if not created:
+                    slot=ScheduleSlot.objects.select_for_update().get(pk=slot.pk)
+                    if cap<slot.reserved:raise services.WorkflowError('Below booked capacity')
+                    slot.capacity=cap;slot.save(update_fields=['capacity'])
             log(request,'slot_configured',slot);return JsonResponse({'id':slot.pk})
         return respond(write)
     rows=ScheduleSlot.objects.filter(starts_at__gte=timezone.now(),starts_at__lte=timezone.now()+timedelta(days=90)).order_by('starts_at')
@@ -87,9 +89,10 @@ def appointments(request):
             slot=ScheduleSlot.objects.get(pk=int(d['slot_id']))
             a=services.book(request.user,c,slot.starts_at,str(d.get('purpose','Eye examination'))[:80]);return JsonResponse({'id':a.pk,'status':a.status},status=201)
         return respond(write)
-    q=Appointment.objects.select_related('slot','customer').order_by('-slot__starts_at')[:100]
+    q=Appointment.objects.select_related('slot','customer','prescription').prefetch_related('events').order_by('-slot__starts_at')
     if role(request)=='customer':q=q.filter(customer__user=request.user)
-    return JsonResponse({'appointments':[{'id':a.pk,'customer_id':a.customer_id,'name':a.customer.name if role(request)!='customer' else None,'starts_at':a.slot.starts_at.isoformat(),'status':a.status,'purpose':a.purpose,'history':[{'action':e.action,'old_status':e.old_status,'new_status':e.new_status,'created_at':e.created_at.isoformat()} for e in a.events.order_by('-created_at')[:20]]} for a in q]})
+    q=q[:100]
+    return JsonResponse({'appointments':[{'id':a.pk,'customer_id':a.customer_id,'name':a.customer.name if role(request)!='customer' else None,'starts_at':a.slot.starts_at.isoformat(),'status':a.status,'purpose':a.purpose,'prescription_id':getattr(getattr(a,'prescription',None),'pk',None),'history':[{'action':e.action,'old_status':e.old_status,'new_status':e.new_status,'created_at':e.created_at.isoformat()} for e in sorted(a.events.all(),key=lambda item:item.created_at,reverse=True)[:20]]} for a in q]})
 @require_http_methods(['POST'])
 def appointment_detail(request,pk):
     if denied:=gate(request,'customer','staff','owner'):return denied
@@ -179,16 +182,17 @@ def orders(request):
             p=Prescription.objects.get(pk=int(d['prescription_id'])) if d.get('prescription_id') else None
             o=services.create_order(request.user,c,a,p,d['items']);return JsonResponse({'id':o.pk,'total':o.total},status=201)
         return respond(write)
-    q=OpticalOrder.objects.order_by('-created_at')[:100]
+    q=OpticalOrder.objects.prefetch_related('items__product').order_by('-created_at')
     if role(request)=='customer':q=q.filter(customer__user=request.user)
-    return JsonResponse({'orders':[{'id':o.pk,'customer_id':o.customer_id,'status':o.status,'total':o.total,'paid':o.paid,'items':[{'sku':i.product.sku,'quantity':i.quantity,'unit_price':i.unit_price} for i in o.items.select_related('product')]} for o in q]})
+    q=q[:100]
+    return JsonResponse({'orders':[{'id':o.pk,'customer_id':o.customer_id,'status':o.status,'total':o.total,'paid':o.paid,'items':[{'sku':i.product.sku,'quantity':i.quantity,'unit_price':i.unit_price} for i in o.items.all()]} for o in q]})
 @require_http_methods(['POST'])
 def order_detail(request,pk):
     if denied:=gate(request,'staff','owner'):return denied
     def write():
         d=payload(request)
         if d.get('action')=='payment':services.pay(request.user,pk,int(d['amount']),str(d.get('method','cash')))
-        else:services.transition_order(request.user,pk,str(d['status']))
+        else:services.transition_order(request.user,pk,str(d['status']),str(d.get('reason','')))
         return JsonResponse({'ok':True})
     return respond(write)
 @require_http_methods(['GET'])

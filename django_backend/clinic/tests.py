@@ -33,7 +33,7 @@ class WorkflowTests(TestCase):
         self.frame.refresh_from_db();self.assertEqual((self.frame.on_hand,self.frame.reserved),(3,0))
         with self.assertRaises(services.WorkflowError):services.transition_order(self.staff,o.pk,'released')
         self.assertEqual(Sale.objects.filter(order=o).count(),1)
-        services.transition_order(self.staff,o.pk,'returned')
+        services.transition_order(self.staff,o.pk,'returned','Synthetic authorized return')
         self.frame.refresh_from_db();self.assertEqual(self.frame.on_hand,5)
         self.assertEqual(StockMovement.objects.filter(order=o,kind='saleable_return').count(),2)
     def test_cancel_and_data_quality(self):
@@ -132,3 +132,101 @@ class LearningTests(TestCase):
         self.assertEqual(observed_first,first)
         self.assertEqual(values[:2],[3,2])
         self.assertEqual(sum(values),5)
+
+class HttpWorkflowTests(TestCase):
+    def setUp(self):
+        self.owner=User.objects.create_user('owner-http',password='safe-test-password-123')
+        self.staff=User.objects.create_user('staff-http',password='safe-test-password-123')
+        self.opt=User.objects.create_user('opt-http',password='safe-test-password-123')
+        self.first=User.objects.create_user('first-http',password='safe-test-password-123')
+        self.second=User.objects.create_user('second-http',password='safe-test-password-123')
+        for user,role in [(self.owner,'owner'),(self.staff,'staff'),(self.opt,'optometrist'),(self.first,'customer'),(self.second,'customer')]:Profile.objects.create(user=user,role=role)
+        self.c1=Customer.objects.create(user=self.first,name='Synthetic One')
+        self.c2=Customer.objects.create(user=self.second,name='Synthetic Two')
+        self.slot=ScheduleSlot.objects.create(starts_at=timezone.now()+timedelta(days=1),capacity=1)
+        self.next=ScheduleSlot.objects.create(starts_at=timezone.now()+timedelta(days=2),capacity=1)
+        self.frame=Product.objects.create(sku='FRAME-HTTP',name='Synthetic Frame',category='Frames',price=1000,on_hand=4)
+        self.lens=Product.objects.create(sku='LENS-HTTP',name='Synthetic Lens',category='Lenses',price=2000,on_hand=2,requires_prescription=True)
+    def post(self,url,user,data):
+        import json
+        self.client.force_login(user)
+        return self.client.post(url,data=json.dumps(data),content_type='application/json')
+    def test_customer_history_is_private_and_slot_lifecycle(self):
+        response=self.post('/api/appointments/',self.first,{'slot_id':self.slot.pk,'purpose':'Eye examination'})
+        self.assertEqual(response.status_code,201)
+        aid=response.json()['id']
+        self.client.force_login(self.second)
+        self.assertEqual(self.client.get('/api/appointments/').json()['appointments'],[])
+        self.assertEqual(self.client.get('/api/orders/').json()['orders'],[])
+        self.assertEqual(self.post(f'/api/appointments/{aid}/',self.second,{'status':'canceled'}).status_code,403)
+        self.assertEqual(self.post('/api/appointments/',self.second,{'slot_id':self.slot.pk}).status_code,409)
+        self.assertEqual(self.post(f'/api/appointments/{aid}/',self.first,{'slot_id':self.next.pk}).status_code,200)
+        self.slot.refresh_from_db();self.next.refresh_from_db()
+        self.assertEqual((self.slot.reserved,self.next.reserved),(0,1))
+        self.assertEqual(self.post(f'/api/appointments/{aid}/',self.first,{'status':'canceled'}).status_code,200)
+        self.next.refresh_from_db();self.assertEqual(self.next.reserved,0)
+        self.assertEqual(self.post('/api/appointments/',self.second,{'slot_id':self.next.pk}).status_code,201)
+    def test_optometrist_order_payment_release_and_report(self):
+        a=services.book(self.first,self.c1,self.slot.starts_at,'Eye examination')
+        services.change_appointment(self.staff,a.pk,status='confirmed')
+        services.change_appointment(self.staff,a.pk,status='in_progress')
+        rx_data={'appointment_id':a.pk,'od_sphere':'-1.00','od_cylinder':'-0.25','od_axis':90,'os_sphere':'-0.75','os_cylinder':'0','os_axis':0,'pd_mm':'62.0'}
+        self.assertEqual(self.post('/api/prescriptions/',self.staff,rx_data).status_code,403)
+        response=self.post('/api/prescriptions/',self.opt,rx_data);self.assertEqual(response.status_code,200)
+        rx=response.json()['id']
+        body={'customer_id':self.c1.pk,'appointment_id':a.pk,'items':[{'product_id':self.frame.pk,'quantity':1},{'product_id':self.lens.pk,'quantity':1}]}
+        self.assertEqual(self.post('/api/orders/',self.staff,body).status_code,409)
+        body['prescription_id']=rx
+        response=self.post('/api/orders/',self.staff,body);self.assertEqual(response.status_code,201)
+        oid=response.json()['id'];self.assertEqual(response.json()['total'],3000)
+        self.assertEqual(self.post(f'/api/orders/{oid}/',self.staff,{'action':'payment','amount':3001}).status_code,409)
+        self.assertEqual(self.post(f'/api/orders/{oid}/',self.staff,{'action':'payment','amount':3000,'method':'cash'}).status_code,200)
+        self.assertEqual(self.post(f'/api/orders/{oid}/',self.staff,{'status':'released'}).status_code,200)
+        self.assertEqual(self.post(f'/api/orders/{oid}/',self.staff,{'status':'released'}).status_code,409)
+        today=timezone.localdate().isoformat();self.client.force_login(self.owner)
+        report=self.client.get('/api/reports/',{'from':today,'to':today}).json()
+        self.assertEqual((report['gross_sales'],report['released_orders']),(3000,1))
+        self.assertEqual(self.post(f'/api/orders/{oid}/',self.staff,{'status':'returned'}).status_code,409)
+        self.assertEqual(self.post(f'/api/orders/{oid}/',self.staff,{'status':'returned','reason':'Synthetic approved return'}).status_code,200)
+        self.frame.refresh_from_db();self.assertEqual(self.frame.on_hand,4)
+    def test_browser_and_csrf_protection(self):
+        from django.test import Client
+        self.client.force_login(self.owner)
+        page=self.client.get('/');self.assertEqual(page.status_code,200)
+        self.assertContains(page,'Stock insights')
+        self.assertContains(page,'clinic/app.js')
+        csrf_client=Client(enforce_csrf_checks=True,HTTP_HOST='localhost')
+        csrf_client.force_login(self.owner)
+        self.assertEqual(csrf_client.post('/api/learning/',data='{}',content_type='application/json').status_code,403)
+    def test_release_failure_rolls_back_sale_and_stock(self):
+        from unittest.mock import patch
+        from .models import StockMovement
+        o=services.create_order(self.staff,self.c1,None,None,[{'product_id':self.frame.pk,'quantity':1}])
+        services.pay(self.staff,o.pk,1000,'cash')
+        original=StockMovement.objects.create
+        def fail_on_release(*args,**kwargs):
+            if kwargs.get('kind')=='released':raise RuntimeError('Synthetic posting failure')
+            return original(*args,**kwargs)
+        with patch.object(StockMovement.objects,'create',side_effect=fail_on_release):
+            with self.assertRaises(RuntimeError):services.transition_order(self.staff,o.pk,'released')
+        o.refresh_from_db();self.frame.refresh_from_db()
+        self.assertEqual(o.status,'pending_release')
+        self.assertEqual((self.frame.on_hand,self.frame.reserved),(4,1))
+        self.assertFalse(Sale.objects.filter(order=o).exists())
+    def test_stock_receipt_oversell_and_rule_owner_decision(self):
+        response=self.post(f'/api/products/{self.frame.pk}/stock/',self.staff,{'kind':'receipt','quantity':5,'note':'Synthetic delivery'})
+        self.assertEqual(response.status_code,200)
+        self.frame.refresh_from_db();self.assertEqual(self.frame.on_hand,9)
+        order={'customer_id':self.c1.pk,'items':[{'product_id':self.frame.pk,'quantity':10}]}
+        self.assertEqual(self.post('/api/orders/',self.staff,order).status_code,409)
+        self.frame.refresh_from_db();self.assertEqual(self.frame.reserved,0)
+        self.assertEqual(self.post('/api/rules/',self.staff,{'min_history_days':30,'fast_velocity':100,'slow_velocity':10}).status_code,403)
+        self.assertEqual(self.post('/api/rules/',self.owner,{'min_history_days':30,'fast_velocity':100,'slow_velocity':10}).status_code,200)
+        result=self.post('/api/recommendations/',self.owner,{})
+        self.assertEqual(result.status_code,200)
+        self.client.force_login(self.owner)
+        row=next(r for r in self.client.get('/api/recommendations/').json()['recommendations'] if r['sku']==self.frame.sku)
+        self.assertEqual(row['priority'],'review_required')
+        self.assertIsNone(row['quantity'])
+        self.assertEqual(self.post(f"/api/recommendations/{row['id']}/",self.owner,{'decision':'overridden','reason':'Synthetic owner review'}).status_code,200)
+        self.assertEqual(self.post(f"/api/recommendations/{row['id']}/",self.owner,{'decision':'accepted'}).status_code,409)

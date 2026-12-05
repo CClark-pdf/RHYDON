@@ -74,9 +74,10 @@ def pay(user,pk,amount,method):
     audit(user,'payment_recorded',order)
 
 @transaction.atomic
-def transition_order(user,pk,status):
+def transition_order(user,pk,status,reason=''):
     o=OpticalOrder.objects.select_for_update().get(pk=pk)
     if (o.status,status) not in {('pending_release','released'),('pending_release','canceled'),('released','returned'),('released','returned_unstocked')}:raise WorkflowError('Invalid order transition')
+    if status.startswith('returned') and not reason.strip():raise WorkflowError('Authorized return reason required')
     items=list(o.items.select_related('product').order_by('product_id'))
     products={p.pk:p for p in Product.objects.select_for_update().filter(pk__in=[i.product_id for i in items]).order_by('pk')}
     if not items or status=='released' and o.paid!=o.total:raise WorkflowError('Order must be fully paid')
@@ -94,7 +95,7 @@ def transition_order(user,pk,status):
             Product.objects.filter(pk=p.pk).update(on_hand=F('on_hand')+i.quantity)
             kind,quantity='saleable_return',i.quantity
         else:kind,quantity='unsaleable_return',0
-        StockMovement.objects.create(product=p,order=o,kind=kind,quantity=quantity)
+        StockMovement.objects.create(product=p,order=o,kind=kind,quantity=quantity,note=reason[:160])
         if i.reservation_active:i.reservation_active=False;i.save(update_fields=['reservation_active'])
     o.status=status
     if status=='released':o.released_at=timezone.now();Sale.objects.create(order=o,total=o.total)
